@@ -83,4 +83,6 @@ public class WorkPoint : MonoBehaviour
     public Vector3 GetSlotPositionFor(GameCharacter c)
         => slots.PositionFor(c, c != null ? c.transform.position : transform.position);
     public void RestoreProduced(float value) { TotalProduced = Mathf.Max(0f, value); }
+
+    public int TryReserveAt(int index, GameCharacter c) => slots.TryReserveAt(index, c);
 }

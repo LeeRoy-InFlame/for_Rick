@@ -14,8 +14,11 @@ public class CharacterNeeds : MonoBehaviour
 
     private GameCharacter character;
     private CharacterBrain brain;
-    private Canteen canteen;
-    private Shelter shelter;
+
+    // Здания появляются и исчезают в рантайме — кэшировать их нельзя.
+    private Canteen canteen => GameRefs.Canteen;
+    private Shelter shelter => GameRefs.Shelter;
+
     private float eatCooldown, sleepCooldown;
     private bool emergencyNotified;
     private bool cookStarveNotified;
@@ -28,8 +31,6 @@ public class CharacterNeeds : MonoBehaviour
     {
         character = GetComponent<GameCharacter>();
         if (clock == null) clock = GameRefs.Clock;
-        if (canteen == null) canteen = GameRefs.Canteen;
-        if (shelter == null) shelter = GameRefs.Shelter;
         if (settings == null)
         {
             Debug.LogWarning($"{name}: не назначен NeedsSettings, использую стандартную политику.", this);
@@ -69,8 +70,12 @@ public class CharacterNeeds : MonoBehaviour
         }
         else if (act == CharacterActivity.Eating)
         {
-            FeedFromStock(dh, p);
-            if (Satiety >= 99.99f || !hasStock) brain.FinishEating(Satiety >= 99.99f);
+            // Сытость пойдёт только от анимации питья. Пока её нет — едок ждёт чашку.
+            if (!settings.eatRequiresCup)
+            {
+                FeedFromStock(dh, p);
+                if (Satiety >= 99.99f || !hasStock) brain.FinishEating(Satiety >= 99.99f);
+            }
         }
         else if (act == CharacterActivity.Cooking)
         {

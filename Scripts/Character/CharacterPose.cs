@@ -1,6 +1,10 @@
 using UnityEngine;
 
-public enum CharacterPose { None, Carry, Work, Sleep, Down, Water, Climb, Cook, Doctor }
+public enum CharacterPose
+{
+    None, Carry, Work, Sleep, Down, Water, Climb,
+    Cook, Serve, HoldCup, Ladle, PutCup, Doctor, Stir
+}
 
 public static class CharacterPoseResolver
 {
@@ -15,10 +19,13 @@ public static class CharacterPoseResolver
         CharacterState s = c.Brain.State;
 
         if (s == CharacterState.Sleeping) return CharacterPose.Sleep;
-        if (s == CharacterState.Treating) return CharacterPose.Down;   // пациент лежит
+        if (s == CharacterState.Treating) return CharacterPose.Down;
         if (c.Stats.IsUnconscious) return CharacterPose.Down;
         if (c.Motor.IsBodyDown) return CharacterPose.None;
 
+        if (s == CharacterState.Serving) return CharacterPose.Serve;
+        if (s == CharacterState.Ladling) return CharacterPose.Ladle;
+        if (s == CharacterState.PlacingCup) return CharacterPose.PutCup;
         if (s == CharacterState.Cooking) return CharacterPose.Cook;
         if (s == CharacterState.Doctoring) return CharacterPose.Doctor;
 

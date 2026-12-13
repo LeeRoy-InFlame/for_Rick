@@ -6,10 +6,12 @@ using UnityEngine.UI;
 public class CharacterCardUI : MonoBehaviour
 {
     [SerializeField] private SelectionManager selection;
-    [SerializeField] private WorkPoint workPoint;
-    [SerializeField] private Shelter shelter;
-    [SerializeField] private Canteen canteen;
-    [SerializeField] private MedTent medTent;
+
+    // «дани€ стро€тс€ в рантайме Ч только чтение через GameRefs, каждый раз.
+    private WorkPoint workPoint => GameRefs.WorkPoint;
+    private Shelter shelter => GameRefs.Shelter;
+    private Canteen canteen => GameRefs.Canteen;
+    private MedTent medTent => GameRefs.MedTent;
 
     private TMP_Text nameText, staminaText, actionText, effText, commandHint, stopLabel, helpLabel;
     private TMP_Text satietyText, carriedText;
@@ -42,10 +44,6 @@ public class CharacterCardUI : MonoBehaviour
     private void Awake()
     {
         if (selection == null) selection = GameRefs.Selection;
-        if (workPoint == null) workPoint = GameRefs.WorkPoint;
-        if (shelter == null) shelter = GameRefs.Shelter;
-        if (canteen == null) canteen = GameRefs.Canteen;
-        if (medTent == null) medTent = GameRefs.MedTent;
 
         rect = GetComponent<RectTransform>();
         basePos = rect.anchoredPosition;
@@ -200,7 +198,7 @@ public class CharacterCardUI : MonoBehaviour
         // ---- “≈ —“: только когда что-то реально изменилось ----
         long sig = TextSignature(s, b, n);
         if (sig == lastTextSignature && current.DisplayName == lastName &&
-    current == lastCharacter && current.Profile == lastProfile) return;
+            current == lastCharacter && current.Profile == lastProfile) return;
         lastTextSignature = sig;
         lastName = current.DisplayName;
         lastCharacter = current;

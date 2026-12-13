@@ -86,6 +86,7 @@ public partial class CharacterMotor : MonoBehaviour
         if (climbing) { stopAfterClimb = true; IsMoving = false; return; }
 
         resumeAfterClimb = null;
+        faceWant = null;
         noPathTimer = 0f;
         sidestepTimer = 0f;
         unstuckAttempts = 0;
@@ -117,7 +118,6 @@ public partial class CharacterMotor : MonoBehaviour
             Ladder l = Ladder.Find(d.startPos, d.endPos);
             if (l != null && !l.TryAcquire(this))
             {
-                // Лестница занята — ждём очереди, сторож не срабатывает.
                 waitingLadder = true;
                 agent.isStopped = true;
                 agent.velocity = Vector3.zero;
@@ -136,8 +136,8 @@ public partial class CharacterMotor : MonoBehaviour
         agent.speed = Mathf.Max(0.1f, profile.moveSpeed) * mult * (carrying ? profile.loadedSpeedMul : 1f);
 
         TickCrowdTimers(mult);
+        TickFacing(mult);
 
-        // Возобновление приказа после лестницы: путь считается кадр-два.
         if (resumeAfterClimb.HasValue)
         {
             Vector3 d = resumeAfterClimb.Value;
@@ -155,7 +155,7 @@ public partial class CharacterMotor : MonoBehaviour
         agent.isStopped = false;
 
         TickDodge(mult);
-        if (dodging) return;   // во время маневра не считаем прибытие и не дёргаем сторож
+        if (dodging) return;
 
         if (agent.pathPending) { noPathTimer = 0f; return; }
 
@@ -184,7 +184,6 @@ public partial class CharacterMotor : MonoBehaviour
             return;
         }
 
-        // Обходной маневр: промежуточную точку прибытием НЕ считаем.
         if (sidestepTimer > 0f)
         {
             sidestepTimer -= Time.deltaTime * mult;

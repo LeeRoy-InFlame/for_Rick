@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
+using UnityEngine.AI;
 using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
 
@@ -14,8 +15,10 @@ public class SelectionManager : MonoBehaviour
     [SerializeField] private Transform selectionRing;
     [SerializeField] private Transform moveMarker;
     [SerializeField] private TMP_Text selectionLabel;
-    [SerializeField] private Shelter shelter;
-    [SerializeField] private MedTent medTent;
+
+    // «дани€ по€вл€ютс€ в рантайме Ч кэшировать их нельз€.
+    private Shelter shelter => GameRefs.Shelter;
+    private MedTent medTent => GameRefs.MedTent;
 
     public GameCharacter Selected { get; private set; }
     public event Action<GameCharacter> SelectionChanged;
@@ -23,20 +26,17 @@ public class SelectionManager : MonoBehaviour
 
     private GameCharacter helpHelper;
     private readonly List<GameCharacter> highlighted = new List<GameCharacter>();
-    private GameCharacter[] allCharacters = new GameCharacter[0];
-    private float refreshTimer;
 
     private Vector3 ringBaseScale;
     private Vector3 markerBaseScale;
     private float markerTimer;
     private const float MarkerDuration = 0.45f;
     private MeshRenderer ringRenderer;
+    private bool maskWarned;
 
     private void Awake()
     {
         if (cam == null) cam = Camera.main;
-        if (shelter == null) shelter = GameRefs.Shelter;
-        if (medTent == null) medTent = GameRefs.MedTent;
 
         if (selectionRing != null)
         {
@@ -49,14 +49,10 @@ public class SelectionManager : MonoBehaviour
             markerBaseScale = moveMarker.localScale;
             moveMarker.gameObject.SetActive(false);
         }
-        RefreshCharacters();
     }
 
     private void Update()
     {
-        refreshTimer -= Time.unscaledDeltaTime;
-        if (refreshTimer <= 0f) { RefreshCharacters(); refreshTimer = 0.5f; }
-
         HandleTap();
         UpdateRing();
         UpdateMarker();
@@ -64,20 +60,16 @@ public class SelectionManager : MonoBehaviour
         UpdateHelpHighlights();
     }
 
-    private void RefreshCharacters()
-    {
-        allCharacters = FindObjectsByType<GameCharacter>(FindObjectsSortMode.None);
-    }
-
     private void HandleTap()
     {
+        if (BuildPlacer.Placing) return;   // режим стройки владеет кликом Ч “ќЋ№ ќ первой строкой
+
         Pointer pointer = Pointer.current;
         if (pointer == null || !pointer.press.wasPressedThisFrame) return;
         if (cam == null || IsPointerOverUI()) return;
 
         Ray ray = cam.ScreenPointToRay(pointer.position.ReadValue());
-        int mask = characterMask.value | groundMask.value;
-        if (!Physics.Raycast(ray, out RaycastHit hit, 1000f, mask))
+        if (!TryRaycastWorld(ray, out RaycastHit hit))
         {
             if (IsHelpMode) CancelHelpMode("ѕомощь отменена");
             return;
@@ -123,14 +115,38 @@ public class SelectionManager : MonoBehaviour
             ShowMarker(hit.point);
             return;
         }
+
         Shelter sh = hit.collider.GetComponentInParent<Shelter>();
         if (sh != null) { Selected.Brain.AssignSleep(sh); ShowMarker(hit.point); return; }
 
         WorkPoint wp = hit.collider.GetComponentInParent<WorkPoint>();
         if (wp != null) { Selected.Brain.AssignWork(wp); ShowMarker(hit.point); return; }
 
-        Selected.Brain.AssignMove(hit.point);
+        // ѕуста€ крыша: снапим точку к NavMesh, чтобы клик у кра€ не уводил в пустоту.
+        Vector3 dest = hit.point;
+        if (NavMesh.SamplePosition(hit.point, out NavMeshHit nh, 2f, NavMesh.AllAreas)) dest = nh.position;
+        Selected.Brain.AssignMove(dest);
         ShowMarker(hit.point);
+    }
+
+    // —начала настроенные маски, потом страховка по всему миру.
+    //  лик не должен умирать молча из-за одной галочки в Inspector.
+    private bool TryRaycastWorld(Ray ray, out RaycastHit hit)
+    {
+        int mask = characterMask.value | groundMask.value;
+        if (mask != 0 && Physics.Raycast(ray, out hit, 1000f, mask)) return true;
+
+        if (Physics.Raycast(ray, out hit, 1000f, ~0))
+        {
+            if (!maskWarned)
+            {
+                maskWarned = true;
+                Debug.LogWarning($"{name}: клик сработал только по маске Everything. " +
+                                 "ѕроверь Character Mask и Ground Mask Ч слой крыши в них не входит.", this);
+            }
+            return true;
+        }
+        return false;
     }
 
     private bool IsValidVictim(GameCharacter c)
@@ -143,8 +159,9 @@ public class SelectionManager : MonoBehaviour
 
     public bool HasHelpTargets()
     {
-        foreach (GameCharacter c in allCharacters)
+        for (int i = 0; i < GameCharacter.All.Count; i++)
         {
+            GameCharacter c = GameCharacter.All[i];
             if (c == null || c == Selected || c.Stats == null || c.Brain == null) continue;
             if (c.Stats.IsUnconscious &&
                 c.Brain.State != CharacterState.AwaitingHelp &&
@@ -199,8 +216,9 @@ public class SelectionManager : MonoBehaviour
     {
         if (!IsHelpMode) return;
         float pulse = 0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 6f);
-        foreach (GameCharacter c in allCharacters)
+        for (int i = 0; i < GameCharacter.All.Count; i++)
         {
+            GameCharacter c = GameCharacter.All[i];
             if (!IsValidVictim(c)) continue;
             MeshRenderer r = c.GetComponentInChildren<MeshRenderer>();
             if (r == null) continue;

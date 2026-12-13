@@ -83,6 +83,11 @@ public class GardenPlot : MonoBehaviour
 
         if (dh > 0f && Stage == GardenStage.Growing)
         {
+            // Дождь поливает грядку сам — через единственный источник погоды.
+            GameWeather weather = GameRefs.Weather;
+            if (weather != null)
+                Moisture = Mathf.Clamp(Moisture + weather.RainMoisturePerHour * dh, 0f, 100f);
+
             Moisture = Mathf.Max(0f, Moisture - settings.moistureDrainPerHour * dh);
 
             bool thirsty = Moisture <= settings.waterRequestThreshold;

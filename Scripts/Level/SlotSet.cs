@@ -150,4 +150,17 @@ public class SlotSet
             rend[i].material.color = Color.Lerp(rend[i].material.color, target, deltaTime * 5f);
         }
     }
+
+    // Резерв конкретного места. Если индекс неверный или место занято — берём первое свободное.
+    public int TryReserveAt(int index, GameCharacter c)
+    {
+        if (c == null) return -1;
+        int existing = Index(c);
+        if (existing >= 0) return existing;
+        if (index < 0 || index >= Capacity || owner[index] != null) return TryReserve(c);
+        owner[index] = c;
+        arrived[index] = false;
+        Changed?.Invoke();
+        return index;
+    }
 }

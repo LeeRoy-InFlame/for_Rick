@@ -3,7 +3,8 @@ using System.IO;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
-// Сейв хранит НАМЕРЕНИЕ, а не лямбды. При загрузке приказы выдаются заново через публичный API мозга.
+// Сейв хранит НАМЕРЕНИЕ + КОНТРАКТ МЕСТА, а не лямбды.
+// Места восстанавливаются напрямую (без ходьбы), если юнит уже дошёл до них.
 public class GameSave : MonoBehaviour
 {
     [Header("Все профили юнитов — перетащи ассеты")]
@@ -43,6 +44,18 @@ public class GameSave : MonoBehaviour
         GardenPlot gp = GameRefs.Garden;
         if (gp != null) { d.gardenStage = (int)gp.Stage; d.gardenGrowth = gp.Growth01; d.gardenMoisture = gp.Moisture; }
 
+        GameWeather weather = GameRefs.Weather;
+        if (weather != null)
+        {
+            d.weatherState = (int)weather.State;
+            d.weatherIntensity = weather.Intensity01;
+            d.weatherHoursLeft = weather.RainHoursLeft;
+            d.weatherRollLeft = weather.RollHoursLeft;
+        }
+
+        SurfaceWetness wet = GameRefs.Wetness;
+        if (wet != null) d.wetness = wet.Wetness01;
+
         List<GameCharacter> units = new List<GameCharacter>(GameCharacter.All);
         units.Sort((a, b) => string.CompareOrdinal(a.DisplayName, b.DisplayName));
 
@@ -69,26 +82,53 @@ public class GameSave : MonoBehaviour
                 case JobKind.Move:
                     u.moveTarget = c.Motor.Destination;
                     break;
+
                 case JobKind.Work:
-                    u.target = c.Brain.CurrentWorkPoint != null ? c.Brain.CurrentWorkPoint.name : "";
+                    if (c.Brain.CurrentWorkPoint != null)
+                    {
+                        u.target = c.Brain.CurrentWorkPoint.name;
+                        u.slot = c.Brain.CurrentWorkPoint.GetSlotIndex(c);
+                    }
+                    u.arrived = c.Brain.State == CharacterState.Working;
                     break;
+
                 case JobKind.Sleep:
                     u.target = GameRefs.Shelter != null ? GameRefs.Shelter.name : "";
+                    if (GameRefs.Shelter != null) u.slot = GameRefs.Shelter.GetBedIndex(c);
+                    u.arrived = c.Brain.State == CharacterState.Sleeping;
                     break;
+
                 case JobKind.Eat:
                 case JobKind.Cook:
+                    u.target = c.Brain.CurrentCanteen != null ? c.Brain.CurrentCanteen.name
+                             : (ct != null ? ct.name : "");
+                    u.arrived = c.Brain.State == CharacterState.Cooking || c.Brain.State == CharacterState.Eating;
+                    break;
+
                 case JobKind.Haul:
                     u.target = c.Brain.CurrentCanteen != null ? c.Brain.CurrentCanteen.name
                              : (ct != null ? ct.name : "");
+                    if (c.Brain.CurrentWorkPoint != null)
+                    {
+                        u.workTarget = c.Brain.CurrentWorkPoint.name;
+                        u.workSlot = c.Brain.CurrentWorkPoint.GetSlotIndex(c);
+                    }
                     break;
+
                 case JobKind.Garden:
                     u.target = gp != null ? gp.name : "";
                     break;
+
                 case JobKind.Doctor:
+                    u.target = GameRefs.MedTent != null ? GameRefs.MedTent.name : "";
+                    u.arrived = c.Brain.State == CharacterState.Doctoring;
+                    break;
+
                 case JobKind.Treat:
                 case JobKind.Help:
                     u.target = GameRefs.MedTent != null ? GameRefs.MedTent.name : "";
                     if (c.Brain.HelpVictim != null) u.victim = c.Brain.HelpVictim.DisplayName;
+                    u.arrived = c.Brain.State == CharacterState.Treating;
                     break;
             }
 
@@ -105,7 +145,8 @@ public class GameSave : MonoBehaviour
         CharacterState.GoingToWork or CharacterState.Working or CharacterState.ReturningToWork => JobKind.Work,
         CharacterState.GoingToSleep or CharacterState.Sleeping => JobKind.Sleep,
         CharacterState.GoingToEat or CharacterState.Eating or CharacterState.WaitingFood => JobKind.Eat,
-        CharacterState.GoingToCook or CharacterState.Cooking => JobKind.Cook,
+        CharacterState.GoingToCook or CharacterState.Cooking or CharacterState.GoingToServe
+            or CharacterState.Serving or CharacterState.Ladling or CharacterState.PlacingCup => JobKind.Cook,
         CharacterState.GoingToDoctor or CharacterState.Doctoring => JobKind.Doctor,
         CharacterState.GoingToGarden or CharacterState.GardenWorking => JobKind.Garden,
         CharacterState.Hauling => JobKind.Haul,
@@ -133,6 +174,12 @@ public class GameSave : MonoBehaviour
             Canteen ct = GameRefs.Canteen; if (ct != null) ct.RestoreFood(d.foodStock);
             GardenPlot gp = GameRefs.Garden; if (gp != null) gp.RestoreGarden(d.gardenStage, d.gardenGrowth, d.gardenMoisture);
 
+            GameWeather weather = GameRefs.Weather;
+            if (weather != null) weather.Restore(d.weatherState, d.weatherIntensity, d.weatherHoursLeft, d.weatherRollLeft);
+
+            SurfaceWetness wet = GameRefs.Wetness;
+            if (wet != null) wet.Restore(d.wetness);
+
             Shelter shelter = GameRefs.Shelter;
             MedTent tent = GameRefs.MedTent;
 
@@ -154,7 +201,7 @@ public class GameSave : MonoBehaviour
                 c.Motor.Teleport(u.position, u.yaw);
             }
 
-            // 3) Лежащие: сначала занимаем койки, потом ставим позы.
+            // 3) Контракты мест: койки, кровати, работа, котёл, пост врача, сдача.
             foreach (UnitSave u in d.units)
             {
                 GameCharacter c = Find(u.name);
@@ -163,17 +210,99 @@ public class GameSave : MonoBehaviour
                 if (u.unconscious) c.Brain.RestoreUnconscious();
 
                 JobKind k = (JobKind)u.job;
-                if (k == JobKind.Sleep && shelter != null)
+                bool alive = !u.unconscious;
+
+                switch (k)
                 {
-                    if (shelter.TryReserve(c) >= 0) { shelter.MarkArrived(c); c.Brain.RestoreSleep(shelter); }
-                }
-                else if (k == JobKind.Treat && tent != null)
-                {
-                    if (tent.TryReservePatient(c) >= 0)
-                    {
-                        tent.MarkPatientArrived(c);
-                        c.Brain.BeginTreatmentAfterDelivery(tent);
-                    }
+                    case JobKind.Sleep:
+                        if (alive && shelter != null)
+                        {
+                            if (u.arrived)
+                            {
+                                if (shelter.TryReserveAt(u.slot, c) >= 0)
+                                {
+                                    shelter.MarkArrived(c);
+                                    c.Brain.RestoreSleep(shelter);
+                                }
+                            }
+                            else c.Brain.AssignSleep(shelter, CommandSource.Auto);
+                        }
+                        break;
+
+                    case JobKind.Treat:
+                        if (tent != null && tent.TryReservePatient(c) >= 0)
+                        {
+                            tent.MarkPatientArrived(c);
+                            c.Brain.BeginTreatmentAfterDelivery(tent);
+                        }
+                        break;
+
+                    case JobKind.Work:
+                        if (alive && !string.IsNullOrEmpty(u.target))
+                        {
+                            WorkPoint w = FindWork(u.target);
+                            if (w != null && w.TryReserveAt(u.slot, c) >= 0)
+                            {
+                                if (u.arrived) w.MarkArrived(c);
+                                c.Brain.RestoreWork(w, u.arrived);
+                            }
+                        }
+                        break;
+
+                    case JobKind.Haul:
+                        if (alive)
+                        {
+                            if (!string.IsNullOrEmpty(u.workTarget))
+                            {
+                                WorkPoint r = FindWork(u.workTarget);
+                                if (r != null && r.TryReserveAt(u.workSlot, c) >= 0)
+                                {
+                                    r.MarkArrived(c);
+                                    c.Brain.RestoreWork(r, true);
+                                }
+                            }
+                            Canteen haulTo = FindCanteen(u.target);
+                            if (haulTo != null) c.Brain.AssignHaul(haulTo, CommandSource.Auto);
+                        }
+                        break;
+
+                    case JobKind.Cook:
+                        if (alive)
+                        {
+                            Canteen cookTo = FindCanteen(u.target);
+                            if (cookTo != null)
+                            {
+                                if (u.arrived)
+                                {
+                                    if (cookTo.TryReserveCook(c) >= 0)
+                                    {
+                                        cookTo.MarkCookArrived(c);
+                                        c.Brain.RestoreCook(cookTo);
+                                    }
+                                }
+                                else c.Brain.AssignCook(cookTo, CommandSource.Auto);
+                            }
+                        }
+                        break;
+
+                    case JobKind.Doctor:
+                        if (alive)
+                        {
+                            MedTent docTo = FindTent(u.target);
+                            if (docTo != null)
+                            {
+                                if (u.arrived)
+                                {
+                                    if (docTo.TryReserveDoctor(c) >= 0)
+                                    {
+                                        docTo.MarkDoctorArrived(c);
+                                        c.Brain.RestoreDoctor(docTo);
+                                    }
+                                }
+                                else c.Brain.AssignDoctor(docTo, CommandSource.Auto);
+                            }
+                        }
+                        break;
                 }
             }
         }

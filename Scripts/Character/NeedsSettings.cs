@@ -16,6 +16,8 @@ public class NeedsSettings : ScriptableObject
     public bool autoSleep = true;
     public bool returnToWorkAfterNeeds = true;
     public float retryCooldownHours = 1f;
+    [Tooltip("Сытость наполняется только анимацией питья из чашки, а не фактом подхода к прилавку.")]
+    public bool eatRequiresCup = true;
 
     [Header("Приоритет приказов игрока")]
     [Tooltip("Авто-потребности не сбивают приказ игрока.")]

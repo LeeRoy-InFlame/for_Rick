@@ -190,7 +190,8 @@ public partial class CharacterBrain
         if (harvested > 0f)
         {
             AddCarried(harvested);
-            if (canteen != null) { AssignHaul(canteen, CommandSource.Auto); return; }
+            Canteen haulTo = canteen != null ? canteen : GameRefs.Canteen;
+            if (haulTo != null) { AssignHaul(haulTo, CommandSource.Auto); return; }
         }
         FinishTaskAndDecide();
     }
@@ -274,7 +275,7 @@ public partial class CharacterBrain
             target.MarkCookArrived(self);
             self.Stats.SetActivity(CharacterActivity.Cooking);
             State = CharacterState.Cooking;
-            FaceTarget(target.DepositPosition);
+            FaceTarget(target.CauldronPosition);
         };
         MoveBody(target.CookPosition);
         GameToast.Show($"{self.DisplayName} встал к котлу");
@@ -327,5 +328,255 @@ public partial class CharacterBrain
         {
             if (State == CharacterState.Sleeping && self.Stats.Stamina >= 99.99f) WakeFromSleep();
         };
+    }
+
+    // Выдача чашки: дойти по БЛИЗОСТИ, довернуться, проиграть клип,
+    // выйти по Animation Event. Время — только страховка на случай забытого евента.
+    public void AssignServe(Canteen target, GameCharacter eater)
+    {
+        if (self.Stats.IsUnconscious || target == null) return;
+        if (State != CharacterState.Cooking) return;
+
+        State = CharacterState.GoingToServe;
+        onArrival = () =>
+        {
+            Vector3 look = eater != null ? eater.transform.position : target.ServePosition;
+            FaceTarget(look);
+
+            // Ждём ФАКТ доворота, а не «столько-то секунд».
+            onTick = dh =>
+            {
+                if (self.Motor.IsTurning) return;
+                onTick = null;
+                BeginServeGesture(target);
+            };
+        };
+        MoveBody(target.ServeStandPosition);
+    }
+
+    private void BeginServeGesture(Canteen target)
+    {
+        State = CharacterState.Serving;   // клип TakeCup, левая рука
+
+        onAnimSignal = key =>
+        {
+            if (key != "cup_taken") return;
+            onAnimSignal = null;
+            onTick = null;
+
+            CupProp cup = target.Cup;
+            if (cup == null)
+                Debug.LogWarning($"{name}: у кухни не назначена чашка (Cup).", this);
+            else if (!cup.IsHome)
+                Debug.LogWarning($"{name}: чашка не на прилавке — брать нечего.", this);
+            else if (Hands == null || !Hands.Hold(cup))
+                Debug.LogWarning($"{name}: не удалось взять чашку — проверь CharacterHands.", this);
+
+            ReturnToCauldron(target);
+        };
+
+        float guard = 0f;
+        onTick = dh =>
+        {
+            guard += dh;
+            if (guard < 1f) return;
+            Debug.LogWarning($"{self.DisplayName}: нет Animation Event 'cup_taken' — страховка.", this);
+            onAnimSignal = null;
+            onTick = null;
+            ReturnToCauldron(target);
+        };
+    }
+
+    private void ReturnToCauldron(Canteen target)
+    {
+        // Идём — главной позы нет, левая рука сама поднимет HoldCup.
+        State = CharacterState.GoingToCook;
+        onArrival = () =>
+        {
+            FaceTarget(target.CauldronPosition);
+            onTick = dh =>
+            {
+                if (self.Motor.IsTurning) return;
+                onTick = null;
+                BeginLadleGesture(target);
+            };
+        };
+        MoveBody(target.CookPosition);
+    }
+
+    private void BeginLadleGesture(Canteen target)
+    {
+        CupProp cup = Hands != null ? Hands.HeldCup : null;
+        if (cup == null)
+        {
+            State = CharacterState.Cooking;
+            FaceTarget(target.CauldronPosition);
+            return;
+        }
+
+        State = CharacterState.Ladling;   // правая черпает, левая держит
+
+        onAnimSignal = key =>
+        {
+            if (key != "cup_filled") return;
+            CompleteLadle(cup, target);
+        };
+
+        // Факт: клип проигран целиком. Работает и вперёд, и назад.
+        float last = -1f, travelled = 0f, guard = 0f;
+        onTick = dh =>
+        {
+            if (Anim != null)
+            {
+                float t = Anim.PoseNormalizedTime(CharacterPose.Ladle);
+                if (last < 0f) last = t;
+                else
+                {
+                    float d = Mathf.Abs(t - last);
+                    last = t;
+                    // Большой скачок — это перезапуск клипа, а не проигрывание.
+                    if (d < 0.5f) travelled += d;
+                    if (travelled >= 0.95f) { CompleteLadle(cup, target); return; }
+                }
+            }
+
+            guard += dh;
+            if (guard < 2f) return;
+            Debug.LogWarning($"{self.DisplayName}: клип зачерпывания не проигрался — страховка.", this);
+            CompleteLadle(cup, target);
+        };
+    }
+    private void CompleteLadle(CupProp cup, Canteen target)
+    {
+        onAnimSignal = null;
+        onTick = null;
+        cup.SetFull(true);
+        DeliverCup(target);
+    }
+
+    // Несёт полную чашку к прилавку. Левая рука держит её сама (HoldCup).
+    private void DeliverCup(Canteen target)
+    {
+        State = CharacterState.GoingToServe;
+        onArrival = () =>
+        {
+            GameCharacter eater = target.FrontEater;
+            FaceTarget(eater != null ? eater.transform.position : target.ServePosition);
+            onTick = dh =>
+            {
+                if (self.Motor.IsTurning) return;
+                onTick = null;
+                BeginPutCupGesture(target);
+            };
+        };
+        MoveBody(target.ServeStandPosition);
+    }
+
+    // Обратный TakeCup: ставит чашку на прилавок.
+    // Обратный TakeCup: ставит чашку на прилавок.
+    // Евент на реверсе не стреляет — ведём по фактически проигранной длине клипа.
+    private void BeginPutCupGesture(Canteen target)
+    {
+        State = CharacterState.PlacingCup;
+
+        onAnimSignal = key =>
+        {
+            if (key != "cup_placed") return;
+            FinishPutCup(target);
+        };
+
+        float last = -1f, travelled = 0f, guard = 0f;
+        onTick = dh =>
+        {
+            if (Anim != null)
+            {
+                float t = Anim.PoseNormalizedTime(CharacterPose.PutCup);
+                if (last < 0f) last = t;
+                else
+                {
+                    float d = Mathf.Abs(t - last);
+                    last = t;
+                    if (d < 0.5f) travelled += d;
+                    if (travelled >= 0.95f) { FinishPutCup(target); return; }
+                }
+            }
+
+            guard += dh;
+            if (guard < 2f) return;
+            Debug.LogWarning($"{self.DisplayName}: обратный клип установки не проигрался — страховка.", this);
+            FinishPutCup(target);
+        };
+    }
+
+    private void FinishPutCup(Canteen target)
+    {
+        onAnimSignal = null;
+        onTick = null;
+        if (Hands != null) Hands.DropCup();   // чашка возвращается на сокет, остаётся полной
+        ReturnToStir(target);
+    }
+
+    private void ReturnToStir(Canteen target)
+    {
+        State = CharacterState.GoingToCook;
+        onArrival = () =>
+        {
+            State = CharacterState.Cooking;
+            FaceTarget(target.CauldronPosition);
+        };
+        MoveBody(target.CookPosition);
+    }
+
+    // Прямое восстановление работы: место уже забронировано Load-ом.
+    public void RestoreWork(WorkPoint point, bool arrived)
+    {
+        CancelCurrent();
+        workSlot = point;
+        lastWorkPoint = point;
+        Book(() => point.Release(self), survivesHaul: true);
+        Source = CommandSource.None;
+
+        if (arrived)
+        {
+            self.Stats.SetActivity(CharacterActivity.Working);
+            State = CharacterState.Working;
+            FaceTarget(point.transform.position);
+        }
+        else
+        {
+            State = CharacterState.GoingToWork;
+            onArrival = () =>
+            {
+                point.MarkArrived(self);
+                self.Stats.SetActivity(CharacterActivity.Working);
+                State = CharacterState.Working;
+                FaceTarget(point.transform.position);
+            };
+            MoveBody(point.GetSlotPositionFor(self));
+        }
+    }
+
+    // Прямое восстановление повара: котёл уже забронирован и помечен занятым.
+    // Прямое восстановление повара: котёл уже забронирован и помечен занятым.
+    public void RestoreCook(Canteen target)
+    {
+        CancelCurrent();
+        Book(() => target.ReleaseCook(self));
+        canteen = target;
+        State = CharacterState.Cooking;
+        Source = CommandSource.None;
+        self.Stats.SetActivity(CharacterActivity.Cooking);
+        FaceTarget(target.CauldronPosition);
+    }
+
+    // Прямое восстановление врача: пост уже забронирован и помечен занятым.
+    public void RestoreDoctor(MedTent target)
+    {
+        CancelCurrent();
+        Book(() => target.ReleaseDoctor(self));
+        State = CharacterState.Doctoring;
+        Source = CommandSource.None;
+        self.Stats.SetActivity(CharacterActivity.Working);
+        FaceTarget(target.GetStandPointFor(self));
     }
 }

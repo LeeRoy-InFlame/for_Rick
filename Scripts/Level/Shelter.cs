@@ -88,4 +88,6 @@ public class Shelter : MonoBehaviour
         if (i >= 0) return sleepYaw[i];
         return c != null ? c.transform.eulerAngles.y : transform.eulerAngles.y;
     }
+
+    public int TryReserveAt(int index, GameCharacter c) => slots.TryReserveAt(index, c);
 }

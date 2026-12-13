@@ -24,6 +24,8 @@ public class Ladder : MonoBehaviour
     [SerializeField] private float standOff = 0f;
     [SerializeField] private float matchRadius = 2.5f;
 
+    public Transform BottomStand => bottomStand;
+    public Transform TopStand => topStand;
     public float ClimbSpeed => Mathf.Max(0.1f, climbSpeed);
     public float AlignDuration => Mathf.Max(0.01f, alignDuration);
     public float DismountDuration => Mathf.Max(0.01f, dismountDuration);
