@@ -15,6 +15,14 @@ public class NeedsRoutine : MonoBehaviour
             Debug.LogWarning($"{name}: NeedsRoutine должен быть внутри персонажа с CharacterBrain.", this);
     }
 
+    // Вся очередь смотрит на прилавок, а не на точку под ногами.
+    private void FaceCounter(Canteen target)
+    {
+        if (target == null) return;
+        if (target.CupSocket != null) brain.Face(target.CupSocket);
+        else brain.FacePoint(target.ServePosition);
+    }
+
     // ---------- ПОЕСТЬ ----------
 
     public void AssignEat(Canteen target, CommandSource source)
@@ -61,7 +69,7 @@ public class NeedsRoutine : MonoBehaviour
             {
                 brain.SetState(CharacterState.WaitingFood);
             }
-            brain.Face(target.ServePosition);
+            FaceCounter(target);
         });
         brain.Move(target.GetSeatPosition(idx));
     }

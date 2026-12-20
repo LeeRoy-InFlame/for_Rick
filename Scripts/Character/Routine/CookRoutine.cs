@@ -19,6 +19,18 @@ public class CookRoutine : MonoBehaviour
             Debug.LogWarning($"{name}: CookRoutine должен быть внутри персонажа с CharacterBrain.", this);
     }
 
+    private void FaceCauldron()
+    {
+        if (kitchen != null) brain.FacePoint(kitchen.CauldronPosition);
+    }
+
+    private void FaceCounter()
+    {
+        if (kitchen == null) return;
+        if (kitchen.CupSocket != null) brain.Face(kitchen.CupSocket);
+        else brain.FacePoint(kitchen.ServePosition);
+    }
+
     // ---------- НАНЯТЬСЯ К КОТЛУ ----------
 
     public void AssignCook(Canteen target, CommandSource source)
@@ -48,7 +60,7 @@ public class CookRoutine : MonoBehaviour
             target.MarkCookArrived(u);
             brain.SetActivity(CharacterActivity.Cooking);
             brain.SetState(CharacterState.Cooking);
-            brain.Face(target.CauldronPosition);
+            FaceCauldron();
         });
         brain.Move(target.CookPosition);
         GameToast.Show($"{u.DisplayName} встал к котлу");
@@ -68,7 +80,7 @@ public class CookRoutine : MonoBehaviour
         brain.SetState(CharacterState.GoingToServe);
         brain.Arrive(() =>
         {
-            brain.Face(eater != null ? eater.transform.position : kitchen.ServePosition);
+            FaceCounter();
             TakeCupNow();
         });
         brain.Move(kitchen.ServeStandPosition);
@@ -104,12 +116,13 @@ public class CookRoutine : MonoBehaviour
         brain.StopMoving();
 
         brain.SetState(CharacterState.Ladling);
-        brain.Face(kitchen.CauldronPosition);
+        FaceCauldron();
 
         brain.Signal(key => { if (key == "cup_filled") CompleteLadle(); });
         brain.Tick(dh =>
         {
-            if (brain.Anim != null && brain.Anim.PoseFinished(CharacterPose.Ladle)) CompleteLadle();
+            if (brain.Anim == null) return;
+            if (brain.Anim.PoseFinished(CharacterPose.Ladle)) CompleteLadle();
         });
     }
 
@@ -129,8 +142,7 @@ public class CookRoutine : MonoBehaviour
         brain.SetState(CharacterState.GoingToServe);
         brain.Arrive(() =>
         {
-            GameCharacter eater = kitchen.FrontEater;
-            brain.Face(eater != null ? eater.transform.position : kitchen.ServePosition);
+            FaceCounter();
             if (cup != null) cup.ReturnHome();
             ReturnToStir();
         });
@@ -149,7 +161,7 @@ public class CookRoutine : MonoBehaviour
         brain.SetState(CharacterState.GoingToCook);
         brain.Arrive(() =>
         {
-            brain.Face(kitchen.CauldronPosition);
+            FaceCauldron();
 
             // С пустой чашкой идём сразу в зачерпывание.
             // Иначе мелькает помешивание (маска только правой руки) — левая рука проваливается.
@@ -182,6 +194,6 @@ public class CookRoutine : MonoBehaviour
         brain.SetState(CharacterState.Cooking);
         brain.SetSource(CommandSource.None);
         brain.SetActivity(CharacterActivity.Cooking);
-        brain.Face(target.CauldronPosition);
+        FaceCauldron();
     }
 }

@@ -1,12 +1,14 @@
 using UnityEngine;
 
-// Чашка. Живёт на своей точке, цепляется к кости руки, знает — пустая или с супом.
+// Чашка. Живёт на своей точке, цепляется к кости руки или к сокету хвата.
+// Домашняя поза (позиция, поворот, масштаб) запоминается на старте ровно такой,
+// какой она выставлена в сцене. Возврат восстанавливает её, а не обнуляет.
 public class CupProp : MonoBehaviour
 {
     [Tooltip("Точка на прилавке. Если пусто — берётся текущий родитель на старте.")]
     [SerializeField] private Transform home;
 
-    [Header("Как лежит в ладони")]
+    [Header("Как лежит в ладони (только запасной путь, без сокета)")]
     [SerializeField] private Vector3 handLocalPos = Vector3.zero;
     [SerializeField] private Vector3 handLocalEuler = Vector3.zero;
 
@@ -26,14 +28,24 @@ public class CupProp : MonoBehaviour
     public bool IsHome => home != null && transform.parent == home;
     public bool IsHeld => Holder != null;
 
-    private Vector3 homeLocalScale = Vector3.one;
+    // Как чашка стояла на прилавке в момент старта сцены.
+    private Vector3 homePos;
+    private Quaternion homeRot = Quaternion.identity;
+    private Vector3 homeScale = Vector3.one;
 
     private void Awake()
     {
         if (home == null) home = transform.parent;
-        homeLocalScale = transform.localScale;
+
         if (home == null)
             Debug.LogWarning($"{name}: CupProp без точки дома — чашке некуда возвращаться.", this);
+        else if (transform.parent != home)
+            transform.SetParent(home, true);
+
+        homePos = transform.localPosition;
+        homeRot = transform.localRotation;
+        homeScale = transform.localScale;
+
         SetFull(false);
         Sync();
     }
@@ -54,6 +66,24 @@ public class CupProp : MonoBehaviour
         if (log) Debug.Log($"[Cup] {name}: {(full ? "ПОЛНАЯ" : "пустая")}", this);
     }
 
+    // Сокет: положение целиком задаёт пустышка. Предмет садится в ноль.
+    public void AttachToSocket(Transform socket)
+    {
+        if (socket == null)
+        {
+            Debug.LogWarning($"{name}: AttachToSocket(null) — сокет хвата не назначен.", this);
+            return;
+        }
+
+        Holder = socket;
+        transform.SetParent(socket, true);   // мир сохраняем — размер чашки не плывёт
+        transform.localPosition = Vector3.zero;
+        transform.localRotation = Quaternion.identity;
+        Sync();
+        if (log) Debug.Log($"[Cup] {name} села в сокет '{socket.name}'", this);
+    }
+
+    // Запасной путь: прямо к кости, со смещением из инспектора.
     public void AttachTo(Transform bone)
     {
         if (bone == null)
@@ -74,10 +104,11 @@ public class CupProp : MonoBehaviour
     {
         Holder = null;
         if (home == null) return;
-        transform.SetParent(home, true);
-        transform.localPosition = Vector3.zero;
-        transform.localEulerAngles = Vector3.zero;
-        transform.localScale = homeLocalScale;
+
+        transform.SetParent(home, false);
+        transform.localPosition = homePos;
+        transform.localRotation = homeRot;
+        transform.localScale = homeScale;
         Sync();
         if (log) Debug.Log($"[Cup] {name} вернулась на '{home.name}'", this);
     }
