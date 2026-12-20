@@ -4,7 +4,8 @@ using UnityEngine;
 using UnityEngine.InputSystem;
 
 // Сейв хранит НАМЕРЕНИЕ + КОНТРАКТ МЕСТА, а не лямбды.
-// Места восстанавливаются напрямую (без ходьбы), если юнит уже дошёл до них.
+// Порядок восстановления важен: сначала персонал кухни и палатки, потом едоки и огород.
+// Середина жеста с чашкой не восстанавливается покадрово — цикл откатывается к своему началу.
 public class GameSave : MonoBehaviour
 {
     [Header("Все профили юнитов — перетащи ассеты")]
@@ -39,7 +40,11 @@ public class GameSave : MonoBehaviour
         if (wp != null) d.workProduced = wp.TotalProduced;
 
         Canteen ct = GameRefs.Canteen;
-        if (ct != null) d.foodStock = ct.FoodStock;
+        if (ct != null)
+        {
+            d.foodStock = ct.FoodStock;
+            d.cupFull = ct.Cup != null && ct.Cup.IsFull;
+        }
 
         GardenPlot gp = GameRefs.Garden;
         if (gp != null) { d.gardenStage = (int)gp.Stage; d.gardenGrowth = gp.Growth01; d.gardenMoisture = gp.Moisture; }
@@ -74,7 +79,9 @@ public class GameSave : MonoBehaviour
                 position = c.transform.position,
                 yaw = c.transform.eulerAngles.y,
                 carried = c.Brain.CarriedFood,
-                job = (int)KindOf(c.Brain.State)
+                job = (int)KindOf(c.Brain.State),
+                seat = -1,
+                lastWorkTarget = c.Brain.LastWorkPoint != null ? c.Brain.LastWorkPoint.name : ""
             };
 
             switch ((JobKind)u.job)
@@ -99,10 +106,19 @@ public class GameSave : MonoBehaviour
                     break;
 
                 case JobKind.Eat:
+                    u.target = c.Brain.CurrentCanteen != null ? c.Brain.CurrentCanteen.name
+                             : (ct != null ? ct.name : "");
+                    if (ct != null) u.seat = ct.GetSeatIndex(c);
+                    u.arrived = c.Brain.State == CharacterState.Eating ||
+                                c.Brain.State == CharacterState.TakingCup ||
+                                c.Brain.State == CharacterState.Drinking ||
+                                c.Brain.State == CharacterState.ReturningCup;
+                    break;
+
                 case JobKind.Cook:
                     u.target = c.Brain.CurrentCanteen != null ? c.Brain.CurrentCanteen.name
                              : (ct != null ? ct.name : "");
-                    u.arrived = c.Brain.State == CharacterState.Cooking || c.Brain.State == CharacterState.Eating;
+                    u.arrived = c.Brain.State == CharacterState.Cooking;
                     break;
 
                 case JobKind.Haul:
@@ -117,6 +133,9 @@ public class GameSave : MonoBehaviour
 
                 case JobKind.Garden:
                     u.target = gp != null ? gp.name : "";
+                    u.gardenTask = (int)c.Brain.CurrentGardenTask;
+                    u.arrived = c.Brain.State == CharacterState.GardenWorking;
+                    if (c.Brain.Garden != null) u.gardenProgress = c.Brain.Garden.Progress;
                     break;
 
                 case JobKind.Doctor:
@@ -125,10 +144,14 @@ public class GameSave : MonoBehaviour
                     break;
 
                 case JobKind.Treat:
+                    u.target = GameRefs.MedTent != null ? GameRefs.MedTent.name : "";
+                    u.arrived = true;
+                    break;
+
                 case JobKind.Help:
                     u.target = GameRefs.MedTent != null ? GameRefs.MedTent.name : "";
                     if (c.Brain.HelpVictim != null) u.victim = c.Brain.HelpVictim.DisplayName;
-                    u.arrived = c.Brain.State == CharacterState.Treating;
+                    u.arrived = c.Brain.State == CharacterState.Carrying;
                     break;
             }
 
@@ -168,6 +191,7 @@ public class GameSave : MonoBehaviour
         GameToast.suppressed = true;
         try
         {
+            // --- 0. Мир ---
             GameClock clock = GameRefs.Clock;
             if (clock != null) { clock.RestoreHours(d.totalHours); clock.RestoreSpeed(d.paused, d.fast); }
 
@@ -184,11 +208,11 @@ public class GameSave : MonoBehaviour
             Shelter shelter = GameRefs.Shelter;
             MedTent tent = GameRefs.MedTent;
 
-            // 1) Полный сброс всех юнитов — освобождаем все брони.
+            // --- 1. Полный сброс: освобождаем все брони ---
             foreach (GameCharacter c in GameCharacter.All)
                 if (c != null && c.Brain != null) c.Brain.PrepareForLoad();
 
-            // 2) Паспорт, цифры, позиция.
+            // --- 2. Паспорт, цифры, позиция ---
             foreach (UnitSave u in d.units)
             {
                 GameCharacter c = Find(u.name);
@@ -200,34 +224,107 @@ public class GameSave : MonoBehaviour
                 if (c.Needs != null) c.Needs.RestoreSatiety(u.satiety);
                 c.Brain.RestoreCarried(u.carried);
                 c.Motor.Teleport(u.position, u.yaw);
+
+                if (!string.IsNullOrEmpty(u.lastWorkTarget))
+                    c.Brain.LastWorkPoint = FindWork(u.lastWorkTarget);
+
+                if (u.unconscious) c.Brain.RestoreUnconscious();
             }
 
-            // 3) Контракты мест: койки, кровати, работа, котёл, пост врача, сдача.
+            // --- 3. Чашка: из рук домой, полнота из сейва ---
+            RestoreCup(ct, d.cupFull);
+
+            // --- 4. Персонал: повар и врач. Без них еда и лечение не откроются ---
+            foreach (UnitSave u in d.units)
+            {
+                GameCharacter c = Find(u.name);
+                if (c == null || u.unconscious) continue;
+
+                switch ((JobKind)u.job)
+                {
+                    case JobKind.Cook:
+                        Canteen cookTo = FindCanteen(u.target);
+                        if (cookTo == null) break;
+                        if (u.arrived)
+                        {
+                            if (cookTo.TryReserveCook(c) >= 0)
+                            {
+                                cookTo.MarkCookArrived(c);
+                                c.Brain.RestoreCook(cookTo);
+                            }
+                        }
+                        else c.Brain.AssignCook(cookTo, CommandSource.Auto);
+                        break;
+
+                    case JobKind.Doctor:
+                        MedTent docTo = FindTent(u.target);
+                        if (docTo == null) break;
+                        if (u.arrived)
+                        {
+                            if (docTo.TryReserveDoctor(c) >= 0)
+                            {
+                                docTo.MarkDoctorArrived(c);
+                                c.Brain.RestoreDoctor(docTo);
+                            }
+                        }
+                        else c.Brain.AssignDoctor(docTo, CommandSource.Auto);
+                        break;
+                }
+            }
+
+            // --- 5. Работа и сдача ---
+            foreach (UnitSave u in d.units)
+            {
+                GameCharacter c = Find(u.name);
+                if (c == null || u.unconscious) continue;
+
+                switch ((JobKind)u.job)
+                {
+                    case JobKind.Work:
+                        if (string.IsNullOrEmpty(u.target)) break;
+                        WorkPoint w = FindWork(u.target);
+                        if (w != null && w.TryReserveAt(u.slot, c) >= 0)
+                        {
+                            if (u.arrived) w.MarkArrived(c);
+                            c.Brain.RestoreWork(w, u.arrived);
+                        }
+                        break;
+
+                    case JobKind.Haul:
+                        if (!string.IsNullOrEmpty(u.workTarget))
+                        {
+                            WorkPoint r = FindWork(u.workTarget);
+                            if (r != null && r.TryReserveAt(u.workSlot, c) >= 0)
+                            {
+                                r.MarkArrived(c);
+                                c.Brain.RestoreWork(r, true);
+                            }
+                        }
+                        Canteen haulTo = FindCanteen(u.target);
+                        if (haulTo != null) c.Brain.AssignHaul(haulTo, CommandSource.Auto);
+                        break;
+                }
+            }
+
+            // --- 6. Сон и лечение ---
             foreach (UnitSave u in d.units)
             {
                 GameCharacter c = Find(u.name);
                 if (c == null) continue;
 
-                if (u.unconscious) c.Brain.RestoreUnconscious();
-
-                JobKind k = (JobKind)u.job;
-                bool alive = !u.unconscious;
-
-                switch (k)
+                switch ((JobKind)u.job)
                 {
                     case JobKind.Sleep:
-                        if (alive && shelter != null)
+                        if (u.unconscious || shelter == null) break;
+                        if (u.arrived)
                         {
-                            if (u.arrived)
+                            if (shelter.TryReserveAt(u.slot, c) >= 0)
                             {
-                                if (shelter.TryReserveAt(u.slot, c) >= 0)
-                                {
-                                    shelter.MarkArrived(c);
-                                    c.Brain.RestoreSleep(shelter);
-                                }
+                                shelter.MarkArrived(c);
+                                c.Brain.RestoreSleep(shelter);
                             }
-                            else c.Brain.AssignSleep(shelter, CommandSource.Auto);
                         }
+                        else c.Brain.AssignSleep(shelter, CommandSource.Auto);
                         break;
 
                     case JobKind.Treat:
@@ -237,79 +334,90 @@ public class GameSave : MonoBehaviour
                             c.Brain.BeginTreatmentAfterDelivery(tent);
                         }
                         break;
-
-                    case JobKind.Work:
-                        if (alive && !string.IsNullOrEmpty(u.target))
-                        {
-                            WorkPoint w = FindWork(u.target);
-                            if (w != null && w.TryReserveAt(u.slot, c) >= 0)
-                            {
-                                if (u.arrived) w.MarkArrived(c);
-                                c.Brain.RestoreWork(w, u.arrived);
-                            }
-                        }
-                        break;
-
-                    case JobKind.Haul:
-                        if (alive)
-                        {
-                            if (!string.IsNullOrEmpty(u.workTarget))
-                            {
-                                WorkPoint r = FindWork(u.workTarget);
-                                if (r != null && r.TryReserveAt(u.workSlot, c) >= 0)
-                                {
-                                    r.MarkArrived(c);
-                                    c.Brain.RestoreWork(r, true);
-                                }
-                            }
-                            Canteen haulTo = FindCanteen(u.target);
-                            if (haulTo != null) c.Brain.AssignHaul(haulTo, CommandSource.Auto);
-                        }
-                        break;
-
-                    case JobKind.Cook:
-                        if (alive)
-                        {
-                            Canteen cookTo = FindCanteen(u.target);
-                            if (cookTo != null)
-                            {
-                                if (u.arrived)
-                                {
-                                    if (cookTo.TryReserveCook(c) >= 0)
-                                    {
-                                        cookTo.MarkCookArrived(c);
-                                        c.Brain.RestoreCook(cookTo);
-                                    }
-                                }
-                                else c.Brain.AssignCook(cookTo, CommandSource.Auto);
-                            }
-                        }
-                        break;
-
-                    case JobKind.Doctor:
-                        if (alive)
-                        {
-                            MedTent docTo = FindTent(u.target);
-                            if (docTo != null)
-                            {
-                                if (u.arrived)
-                                {
-                                    if (docTo.TryReserveDoctor(c) >= 0)
-                                    {
-                                        docTo.MarkDoctorArrived(c);
-                                        c.Brain.RestoreDoctor(docTo);
-                                    }
-                                }
-                                else c.Brain.AssignDoctor(docTo, CommandSource.Auto);
-                            }
-                        }
-                        break;
                 }
+            }
+
+            // --- 7. Еда: строго по местам в очереди, повар уже на посту ---
+            RestoreEaters(d, ct);
+
+            // --- 8. Огород: задание и прогресс как были ---
+            foreach (UnitSave u in d.units)
+            {
+                if ((JobKind)u.job != JobKind.Garden || u.unconscious) continue;
+                GameCharacter c = Find(u.name);
+                if (c == null) continue;
+
+                GardenPlot plot = FindGarden(u.target);
+                if (plot == null) continue;
+
+                c.Brain.RestoreGarden(plot, (GardenTask)u.gardenTask, u.gardenProgress, u.arrived);
+            }
+
+            // --- 9. Спасение: пострадавший уже лежит, койки розданы ---
+            foreach (UnitSave u in d.units)
+            {
+                if ((JobKind)u.job != JobKind.Help || u.unconscious) continue;
+                GameCharacter c = Find(u.name);
+                if (c == null) continue;
+
+                GameCharacter victim = Find(u.victim);
+                MedTent to = FindTent(u.target);
+                if (victim == null || to == null) continue;
+
+                c.Brain.AssignHelp(victim, to, CommandSource.Auto);
+            }
+
+            // --- 10. Простое перемещение ---
+            foreach (UnitSave u in d.units)
+            {
+                if ((JobKind)u.job != JobKind.Move || u.unconscious) continue;
+                GameCharacter c = Find(u.name);
+                if (c == null) continue;
+                c.Brain.AssignMove(u.moveTarget, CommandSource.Auto);
             }
         }
         finally { GameToast.suppressed = false; }
 
         GameToast.Show($"Загружено · день {Mathf.FloorToInt(d.totalHours / 24f) + 1}", NotificationType.Success);
+    }
+
+    // Чашка всегда возвращается на прилавок. Полнота — из сейва.
+    // Кто её нёс — не важно: цикл сам решит, наливать или подавать.
+    private static void RestoreCup(Canteen ct, bool full)
+    {
+        foreach (GameCharacter c in GameCharacter.All)
+            if (c != null && c.Brain != null && c.Brain.Hands != null)
+                c.Brain.Hands.DropCup();
+
+        if (ct == null || ct.Cup == null) return;
+        ct.Cup.ReturnHome();
+        ct.Cup.SetFull(full);
+    }
+
+    // Очередь восстанавливаем в том же порядке: TryReserve добавляет в конец,
+    // поэтому сортировка по сохранённому месту возвращает исходную очерёдность.
+    private void RestoreEaters(SaveData d, Canteen ct)
+    {
+        if (ct == null) return;
+
+        List<UnitSave> eaters = new List<UnitSave>();
+        foreach (UnitSave u in d.units)
+            if ((JobKind)u.job == JobKind.Eat && !u.unconscious) eaters.Add(u);
+
+        eaters.Sort((a, b) =>
+        {
+            int sa = a.seat < 0 ? int.MaxValue : a.seat;
+            int sb = b.seat < 0 ? int.MaxValue : b.seat;
+            return sa.CompareTo(sb);
+        });
+
+        foreach (UnitSave u in eaters)
+        {
+            GameCharacter c = Find(u.name);
+            if (c == null) continue;
+            Canteen target = FindCanteen(u.target);
+            c.Brain.AssignEat(target != null ? target : ct, CommandSource.Auto);
+        }
     }
 
     // ---------------- ПОИСК ----------------

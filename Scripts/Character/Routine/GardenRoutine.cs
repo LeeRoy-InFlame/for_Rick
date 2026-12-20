@@ -8,6 +8,9 @@ public class GardenRoutine : MonoBehaviour
     [SerializeField] private GardenTask task;
     [SerializeField] private float progress;
 
+    public float Progress => progress;
+    public GardenTask Task => task;
+
     private CharacterBrain brain;
     private CharacterBrain.Booking booking;
 
@@ -45,22 +48,63 @@ public class GardenRoutine : MonoBehaviour
 
         brain.SetState(CharacterState.GoingToGarden);
         brain.SetSource(source);
-        brain.Arrive(() =>
+        brain.Arrive(() => ArriveAtPlot(target));
+        StartProgressTick();
+        brain.Move(target.WorkPosition);
+        GameToast.Show($"{u.DisplayName} идёт {target.TaskName(task)} огород");
+    }
+
+    // Прямое восстановление: место уже забронировано загрузкой сейва, прогресс сохранён.
+    public void RestoreGarden(GardenPlot target, GardenTask t, float prog, bool arrived)
+    {
+        if (brain == null || target == null) return;
+        GameCharacter u = brain.Unit;
+
+        if (u.Stats.IsUnconscious) return;
+        if (t == GardenTask.None) { brain.SetState(CharacterState.Idle); return; }
+
+        brain.Cancel();
+        if (!target.TryReserve(u)) { brain.SetState(CharacterState.Idle); return; }
+
+        booking = brain.Book(() => target.Release(u));
+        plot = target;
+        task = t;
+        progress = Mathf.Clamp01(prog);
+        brain.GardenTask = t;
+        brain.SetSource(CommandSource.None);
+
+        StartProgressTick();
+
+        if (arrived) ArriveAtPlot(target);
+        else
         {
-            target.MarkArrived(u);
-            brain.SetActivity(CharacterActivity.Working);
-            brain.SetState(CharacterState.GardenWorking);
-            brain.Face(target.transform.position);
-        });
+            brain.SetState(CharacterState.GoingToGarden);
+            brain.Arrive(() => ArriveAtPlot(target));
+            brain.Move(target.WorkPosition);
+        }
+    }
+
+    private void ArriveAtPlot(GardenPlot target)
+    {
+        target.MarkArrived(brain.Unit);
+        brain.SetActivity(CharacterActivity.Working);
+        brain.SetState(CharacterState.GardenWorking);
+        brain.Face(target.transform.position);
+    }
+
+    private void StartProgressTick()
+    {
+        GardenPlot target = plot;
+        GardenTask t = task;
+        GameCharacter u = brain.Unit;
+
         brain.Tick(dh =>
         {
             if (brain.State != CharacterState.GardenWorking || dh <= 0f) return;
-            float duration = Mathf.Max(0.01f, target.Settings.DurationOf(task));
+            float duration = Mathf.Max(0.01f, target.Settings.DurationOf(t));
             progress += dh * Mathf.Max(0.1f, u.Stats.Efficiency) / duration;
             if (progress >= 1f) CompleteGarden();
         });
-        brain.Move(target.WorkPosition);
-        GameToast.Show($"{u.DisplayName} идёт {target.TaskName(task)} огород");
     }
 
     private void CompleteGarden()

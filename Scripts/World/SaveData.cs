@@ -21,17 +21,23 @@ public class UnitSave
     public Vector3 moveTarget;
     public string victim;
 
-    // --- Слепок 2.0: контракт места ---
+    // --- Контракт места ---
     public int slot;
     public bool arrived;
     public string workTarget;
     public int workSlot;
+
+    // --- 5.0 ---
+    public int seat;                 // место в очереди за едой
+    public int gardenTask;           // чем занят на грядке
+    public float gardenProgress;     // прогресс задания 0..1
+    public string lastWorkTarget;    // куда вернуться после потребностей
 }
 
 [Serializable]
 public class SaveData
 {
-    public int version = 4;
+    public int version = 5;
     public float totalHours;
     public bool paused;
     public bool fast;
@@ -47,8 +53,11 @@ public class SaveData
     public float weatherHoursLeft;
     public float weatherRollLeft;
 
-    // --- Влажность поверхностей: одна цифра ---
+    // --- Влажность поверхностей ---
     public float wetness;
+
+    // --- Чашка ---
+    public bool cupFull;
 
     public List<UnitSave> units = new List<UnitSave>();
 }

@@ -98,6 +98,11 @@ public partial class CharacterBrain
         if (Garden != null) Garden.AssignGarden(plot, source);
     }
 
+    public void RestoreGarden(GardenPlot plot, GardenTask task, float progress, bool arrived)
+    {
+        if (Garden != null) Garden.RestoreGarden(plot, task, progress, arrived);
+    }
+
     public void AssignHaul(Canteen target, CommandSource source = CommandSource.Player)
     {
         if (Haul != null) Haul.AssignHaul(target, source);
